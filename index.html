@@ -1,0 +1,648 @@
+
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ME302C 麥克風診斷工具</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    padding: 15px;
+    background: #071321;
+    color: #eaf4ff;
+    font-family: Arial, sans-serif;
+}
+
+.container {
+    max-width: 650px;
+    margin: auto;
+    padding: 18px;
+    background: #10243a;
+    border: 1px solid #23618b;
+    border-radius: 14px;
+}
+
+h2 {
+    text-align: center;
+    color: #61caff;
+    font-size: 23px;
+}
+
+.subtitle {
+    text-align: center;
+    color: #9bbbd5;
+    font-size: 13px;
+}
+
+button {
+    width: 100%;
+    min-height: 54px;
+    margin: 8px 0;
+    border: 0;
+    border-radius: 9px;
+    background: #087bc1;
+    color: white;
+    font-size: 18px;
+    font-weight: bold;
+}
+
+button:disabled {
+    background: #526477;
+}
+
+.status {
+    margin-top: 14px;
+    padding: 14px;
+    background: #06101c;
+    border: 1px solid #24445f;
+    border-radius: 9px;
+    line-height: 1.7;
+    word-break: break-word;
+    white-space: pre-wrap;
+}
+
+.item {
+    margin: 10px 0;
+    padding: 10px;
+    background: #18334d;
+    border-radius: 8px;
+}
+
+.ok { color: #50e6a0; }
+.fail { color: #ff7777; }
+.wait { color: #ffd36a; }
+
+audio {
+    width: 100%;
+    margin-top: 12px;
+}
+
+.note {
+    color: #a8c0d5;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<h2>ME302C 麥克風診斷中心</h2>
+
+<div class="subtitle">
+ANDROID 4.3 / CHROME 70
+</div>
+
+<div class="item">
+HTTPS 狀態：
+<span id="https" class="wait">檢查中</span>
+</div>
+
+<div class="item">
+麥克風 API：
+<span id="api" class="wait">尚未檢查</span>
+</div>
+
+<div class="item">
+麥克風權限：
+<span id="permission" class="wait">尚未測試</span>
+</div>
+
+<div class="item">
+MediaRecorder：
+<span id="recorder" class="wait">尚未檢查</span>
+</div>
+
+<div class="item">
+錄音狀態：
+<span id="recordStatus" class="wait">尚未開始</span>
+</div>
+
+<button id="startButton" onclick="startMic()">
+1. 啟動麥克風
+</button>
+
+<button id="recordButton" onclick="startRecord()" disabled>
+2. 開始 5 秒錄音
+</button>
+
+<button id="reportButton" onclick="downloadReport()">
+3. 下載 TXT 診斷報告
+</button>
+
+<h3>診斷結果</h3>
+
+<div id="result" class="status">
+等待測試...
+</div>
+
+<h3>錄音播放</h3>
+
+<audio id="audioPlayer" controls></audio>
+
+<div class="note">
+注意：
+<br>
+1. 必須使用 HTTPS 網址開啟。
+<br>
+2. 第一次使用時請允許麥克風權限。
+<br>
+3. 錄音只在平板本機處理，不會上傳。
+<br>
+4. 如果瀏覽器不支援 MediaRecorder，
+仍會保留麥克風 API 測試結果。
+</div>
+
+</div>
+
+<script>
+
+var micStream = null;
+var mediaRecorder = null;
+var audioChunks = [];
+var audioBlob = null;
+
+var report = {
+    https: "尚未檢查",
+    api: "尚未檢查",
+    permission: "尚未測試",
+    recorder: "尚未檢查",
+    recording: "尚未開始",
+    playback: "尚未測試",
+    error: "無"
+};
+
+function setStatus(id, text, type) {
+    var el = document.getElementById(id);
+    el.innerHTML = text;
+    el.className = type || "";
+}
+
+function addResult(text) {
+    var box = document.getElementById("result");
+    box.innerHTML += "\n" + text;
+}
+
+/* HTTPS 檢查 */
+
+function checkHTTPS() {
+
+    if (window.location.protocol === "https:") {
+
+        report.https = "PASS";
+        setStatus("https", "PASS", "ok");
+
+    } else {
+
+        report.https = "FAIL - 非 HTTPS";
+        setStatus("https", "FAIL - 非 HTTPS", "fail");
+
+    }
+
+}
+
+/* 麥克風 API 檢查 */
+
+function getMicrophone(callback, errorCallback) {
+
+    var gum = null;
+
+    if (navigator.mediaDevices &&
+        navigator.mediaDevices.getUserMedia) {
+
+        navigator.mediaDevices.getUserMedia({
+            audio: true
+        }).then(callback).catch(errorCallback);
+
+        return;
+
+    }
+
+    gum = navigator.getUserMedia ||
+          navigator.webkitGetUserMedia ||
+          navigator.mozGetUserMedia;
+
+    if (!gum) {
+
+        errorCallback({
+            name: "NotSupportedError",
+            message: "找不到 getUserMedia"
+        });
+
+        return;
+
+    }
+
+    gum.call(
+        navigator,
+        { audio: true },
+        callback,
+        errorCallback
+    );
+
+}
+
+/* 啟動麥克風 */
+
+function startMic() {
+
+    if (window.location.protocol !== "https:") {
+
+        report.permission = "FAIL - 必須使用 HTTPS";
+
+        setStatus(
+            "permission",
+            report.permission,
+            "fail"
+        );
+
+        addResult("錯誤：請使用 HTTPS 網址。");
+
+        return;
+
+    }
+
+    var supported =
+        !!(
+            (navigator.mediaDevices &&
+             navigator.mediaDevices.getUserMedia) ||
+            navigator.getUserMedia ||
+            navigator.webkitGetUserMedia ||
+            navigator.mozGetUserMedia
+        );
+
+    if (!supported) {
+
+        report.api = "FAIL - API 不支援";
+
+        setStatus("api", report.api, "fail");
+
+        addResult("找不到麥克風 API。");
+
+        return;
+
+    }
+
+    report.api = "PASS";
+
+    setStatus("api", "PASS", "ok");
+
+    setStatus(
+        "permission",
+        "正在要求權限...",
+        "wait"
+    );
+
+    getMicrophone(
+
+        function(stream) {
+
+            micStream = stream;
+
+            report.permission = "PASS";
+
+            setStatus(
+                "permission",
+                "PASS - 已取得麥克風",
+                "ok"
+            );
+
+            document.getElementById(
+                "startButton"
+            ).disabled = true;
+
+            document.getElementById(
+                "recordButton"
+            ).disabled = false;
+
+            if (window.MediaRecorder) {
+
+                report.recorder = "PASS - API 存在";
+
+                setStatus(
+                    "recorder",
+                    report.recorder,
+                    "ok"
+                );
+
+            } else {
+
+                report.recorder = "FAIL - 不支援";
+
+                setStatus(
+                    "recorder",
+                    report.recorder,
+                    "fail"
+                );
+
+            }
+
+            addResult(
+                "成功：已取得麥克風權限。"
+            );
+
+            addResult(
+                "可以開始 5 秒錄音測試。"
+            );
+
+        },
+
+        function(error) {
+
+            report.permission =
+                "FAIL - " +
+                error.name +
+                " : " +
+                error.message;
+
+            setStatus(
+                "permission",
+                "FAIL - " + error.name,
+                "fail"
+            );
+
+            addResult(
+                "麥克風錯誤：" +
+                error.name +
+                "\n" +
+                error.message
+            );
+
+        }
+
+    );
+
+}
+
+/* 5 秒錄音 */
+
+function startRecord() {
+
+    if (!micStream) {
+
+        addResult("請先啟動麥克風。");
+
+        return;
+
+    }
+
+    if (!window.MediaRecorder) {
+
+        addResult(
+            "此 Chrome 不支援 MediaRecorder。"
+        );
+
+        return;
+
+    }
+
+    audioChunks = [];
+
+    audioBlob = null;
+
+    try {
+
+        var options = {};
+
+        if (MediaRecorder.isTypeSupported) {
+
+            if (
+                MediaRecorder.isTypeSupported(
+                    "audio/webm;codecs=opus"
+                )
+            ) {
+
+                options.mimeType =
+                    "audio/webm;codecs=opus";
+
+            } else if (
+                MediaRecorder.isTypeSupported(
+                    "audio/webm"
+                )
+            ) {
+
+                options.mimeType = "audio/webm";
+
+            }
+
+        }
+
+        if (options.mimeType) {
+
+            mediaRecorder =
+                new MediaRecorder(micStream, options);
+
+        } else {
+
+            mediaRecorder =
+                new MediaRecorder(micStream);
+
+        }
+
+        mediaRecorder.ondataavailable = function(event) {
+
+            if (event.data && event.data.size > 0) {
+
+                audioChunks.push(event.data);
+
+            }
+
+        };
+
+        mediaRecorder.onerror = function(event) {
+
+            report.recording = "FAIL - 錄音錯誤";
+
+            setStatus(
+                "recordStatus",
+                report.recording,
+                "fail"
+            );
+
+            addResult("錄音發生錯誤。");
+
+        };
+
+        mediaRecorder.onstop = function() {
+
+            var type =
+                mediaRecorder.mimeType ||
+                "audio/webm";
+
+            audioBlob = new Blob(
+                audioChunks,
+                { type: type }
+            );
+
+            if (audioBlob.size > 0) {
+
+                var url =
+                    window.URL.createObjectURL(audioBlob);
+
+                document.getElementById(
+                    "audioPlayer"
+                ).src = url;
+
+                report.recording = "PASS";
+
+                report.playback =
+                    "已產生錄音檔，等待播放確認";
+
+                setStatus(
+                    "recordStatus",
+                    "PASS - 錄音完成",
+                    "ok"
+                );
+
+                addResult(
+                    "錄音成功，檔案大小：" +
+                    audioBlob.size +
+                    " bytes"
+                );
+
+                addResult(
+                    "請按播放鍵確認聲音。"
+                );
+
+            } else {
+
+                report.recording = "FAIL - 錄音檔為空";
+
+                setStatus(
+                    "recordStatus",
+                    report.recording,
+                    "fail"
+                );
+
+            }
+
+            document.getElementById(
+                "recordButton"
+            ).disabled = false;
+
+        };
+
+        mediaRecorder.start();
+
+        document.getElementById(
+            "recordButton"
+        ).disabled = true;
+
+        report.recording = "正在錄音";
+
+        setStatus(
+            "recordStatus",
+            "正在錄音 5 秒...",
+            "wait"
+        );
+
+        addResult(
+            "開始錄音，請對著平板說話。"
+        );
+
+        window.setTimeout(function() {
+
+            if (
+                mediaRecorder &&
+                mediaRecorder.state !== "inactive"
+            ) {
+
+                mediaRecorder.stop();
+
+            }
+
+        }, 5000);
+
+    } catch(error) {
+
+        report.recording =
+            "FAIL - " +
+            error.name +
+            " : " +
+            error.message;
+
+        setStatus(
+            "recordStatus",
+            "FAIL",
+            "fail"
+        );
+
+        addResult(
+            "錄音啟動失敗：" +
+            error.name +
+            " " +
+            error.message
+        );
+
+    }
+
+}
+
+/* 下載 TXT 報告 */
+
+function downloadReport() {
+
+    var ua = navigator.userAgent;
+
+    var text = "";
+
+    text += "ME302C 麥克風診斷報告\n";
+    text += "==============================\n\n";
+
+    text += "裝置資訊：\n";
+    text += ua + "\n\n";
+
+    text += "HTTPS： " + report.https + "\n";
+    text += "麥克風 API： " + report.api + "\n";
+    text += "麥克風權限： " + report.permission + "\n";
+    text += "MediaRecorder： " + report.recorder + "\n";
+    text += "錄音結果： " + report.recording + "\n";
+    text += "播放結果： " + report.playback + "\n";
+
+    text += "\n診斷日期：";
+    text += new Date().toString();
+
+    text += "\n\n==============================\n";
+
+    text += "本測試不會上傳錄音內容。\n";
+
+    var blob = new Blob(
+        [text],
+        { type: "text/plain;charset=utf-8" }
+    );
+
+    var url = window.URL.createObjectURL(blob);
+
+    var link = document.createElement("a");
+
+    link.href = url;
+
+    link.download = "ME302C_Mic_Report.txt";
+
+    document.body.appendChild(link);
+
+    link.click();
+
+    document.body.removeChild(link);
+
+    window.setTimeout(function() {
+        window.URL.revokeObjectURL(url);
+    }, 1000);
+
+}
+
+/* 初始檢查 */
+
+checkHTTPS();
+
+</script>
+
+</body>
+</html>
